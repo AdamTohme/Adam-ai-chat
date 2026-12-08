@@ -29,6 +29,7 @@ textarea:focus,button:focus-visible{outline:3px solid var(--me);outline-offset:2
 .send{padding:0 18px;border:0;border-radius:12px;background:var(--me);color:var(--me-ink);font:inherit;font-weight:700;cursor:pointer}
 .send:disabled{opacity:.5}
 .tool{padding:0 12px;border:1px solid var(--line);background:var(--bot);color:var(--ink);border-radius:12px;font:inherit;cursor:pointer}
+.tool:disabled{opacity:.5}
 .tool.rec{background:#dc2626;color:#fff;border-color:#dc2626}
 #chatView header{background:var(--me);color:var(--me-ink);border-bottom:0}
 #chatView header button{color:var(--me-ink);border-color:var(--me-ink)}
@@ -67,20 +68,36 @@ textarea:focus,button:focus-visible{outline:3px solid var(--me);outline-offset:2
 
 <script>
 let password=localStorage.getItem("pw")||"";
-const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const CAN_REC=!!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia&&window.MediaRecorder);
 let voiceLang=localStorage.getItem("vl")||"ar-SA";
 
-const MIC_MSG={
-  "not-allowed":"الميكروفون غير مسموح. اضغط أيقونة القفل بجانب الرابط ثم الأذونات وفعّل الميكروفون.",
-  "service-not-allowed":"خدمة التعرف على الصوت غير متاحة على هذا الجهاز أو المتصفح. تأكد أن تطبيق Google وخدمات الكلام من Google مفعّلان.",
-  "no-speech":"لم أسمع صوتاً. اضغط الزر وتكلّم فوراً.",
-  "audio-capture":"لا يوجد ميكروفون متاح، أو تطبيق آخر يستخدمه.",
-  "network":"التعرف على الصوت يحتاج اتصالاً بالإنترنت.",
-  "language-not-supported":"هذه اللغة غير مدعومة على جهازك.",
-  "aborted":""
-};
-
 const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),ms))]);
+
+async function blobToWav(blob){
+  const buf=await blob.arrayBuffer();
+  const AC=window.AudioContext||window.webkitAudioContext;
+  const ctx=new AC();
+  const audio=await ctx.decodeAudioData(buf);
+  if(ctx.close)ctx.close();
+  const rate=16000;
+  const off=new OfflineAudioContext(1,Math.max(1,Math.ceil(audio.duration*rate)),rate);
+  const src=off.createBufferSource();src.buffer=audio;src.connect(off.destination);src.start();
+  const pcm=(await off.startRendering()).getChannelData(0);
+  const out=new DataView(new ArrayBuffer(44+pcm.length*2));
+  const w=(o,s)=>{for(let i=0;i<s.length;i++)out.setUint8(o+i,s.charCodeAt(i))};
+  w(0,"RIFF");out.setUint32(4,36+pcm.length*2,true);w(8,"WAVE");w(12,"fmt ");
+  out.setUint32(16,16,true);out.setUint16(20,1,true);out.setUint16(22,1,true);
+  out.setUint32(24,rate,true);out.setUint32(28,rate*2,true);out.setUint16(32,2,true);out.setUint16(34,16,true);
+  w(36,"data");out.setUint32(40,pcm.length*2,true);
+  for(let i=0;i<pcm.length;i++){const s=Math.max(-1,Math.min(1,pcm[i]));out.setInt16(44+i*2,s<0?s*0x8000:s*0x7fff,true)}
+  return out.buffer;
+}
+
+function bufToB64(buf){
+  const b=new Uint8Array(buf);let s="";
+  for(let i=0;i<b.length;i+=0x8000)s+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));
+  return btoa(s);
+}
 
 function getPosition(){
   return new Promise((res,rej)=>{
@@ -175,39 +192,44 @@ function setup(view,opts){
         send=view.querySelector(".send"),form=view.querySelector("form");
   let history=[],busy=false;
 
-  if(SR){
+  if(CAN_REC){
     const ph=t.placeholder;
     const mic=document.createElement("button");mic.type="button";mic.className="tool";mic.textContent="🎤";mic.setAttribute("aria-label","إملاء صوتي");
     const lg=document.createElement("button");lg.type="button";lg.className="tool";
     const showLang=()=>{lg.textContent=voiceLang==="ar-SA"?"ع":"EN"};showLang();
     form.insertBefore(lg,send);form.insertBefore(mic,send);
     lg.onclick=()=>{voiceLang=voiceLang==="ar-SA"?"en-US":"ar-SA";localStorage.setItem("vl",voiceLang);showLang()};
-    let rec=null;
-    const reset=()=>{rec=null;mic.classList.remove("rec");mic.textContent="🎤";t.placeholder=ph};
-    mic.onclick=()=>{
-      if(rec){rec.stop();return}
-      const r=new SR();rec=r;
-      const st={audio:0,speech:0,result:0,text:"",err:"",shown:false};
-      r.lang=voiceLang;r.interimResults=true;r.continuous=false;r.maxAlternatives=1;
+    let rec=null,chunks=[],stream=null,timer=null;
+    mic.onclick=async()=>{
+      if(rec&&rec.state==="recording"){rec.stop();return}
+      try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}
+      catch(e){alert("لا يمكن الوصول للميكروفون ("+(e.name||e)+"). فعّل إذنه للموقع من أيقونة القفل بجانب الرابط.");return}
+      chunks=[];
+      try{rec=new MediaRecorder(stream)}
+      catch(e){stream.getTracks().forEach(x=>x.stop());alert("التسجيل الصوتي غير مدعوم في هذا المتصفح.");return}
       const base=t.value?t.value+" ":"";
-      r.onstart=()=>{mic.classList.add("rec");mic.textContent="⏹";t.placeholder="🎤 جارٍ التشغيل…"};
-      r.onaudiostart=()=>{st.audio=1;t.placeholder="🎤 الميكروفون يعمل… تكلّم"};
-      r.onspeechstart=()=>{st.speech=1;t.placeholder="🔊 سمعت صوتك… جارٍ التعرف"};
-      r.onresult=e=>{
-        st.result++;let s="";
-        for(let i=0;i<e.results.length;i++)s+=e.results[i][0].transcript;
-        st.text=s;t.value=base+s;
+      rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+      rec.onstop=async()=>{
+        clearTimeout(timer);
+        stream.getTracks().forEach(x=>x.stop());
+        mic.classList.remove("rec");mic.textContent="🎤";mic.disabled=true;
+        t.placeholder="⏳ جارٍ تحويل الصوت إلى نص…";
+        try{
+          if(!chunks.length)throw new Error("لم يُسجَّل صوت.");
+          const blob=new Blob(chunks,{type:rec.mimeType||"audio/webm"});
+          const wav=await blobToWav(blob);
+          const r=await fetch("/api/transcribe",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({audio:bufToB64(wav),lang:voiceLang==="ar-SA"?"ar":"en",password})});
+          const raw=await r.text();let d;
+          try{d=JSON.parse(raw)}catch(_){throw new Error("الخادم لم يرد بشكل صحيح (رمز "+r.status+"). تأكد من تحديث app.py.")}
+          if(!r.ok)throw new Error(d.error||"فشل التحويل.");
+          if(!d.text)throw new Error("لم أفهم كلاماً في التسجيل. حاول مرة أخرى وتكلّم بوضوح.");
+          t.value=base+d.text;t.focus();
+        }catch(e){alert(e.message||"تعذّر تحويل الصوت.")}
+        mic.disabled=false;t.placeholder=ph;rec=null;
       };
-      r.onerror=e=>{
-        st.err=e.error;
-        let m=MIC_MSG[e.error];if(m===undefined)m="خطأ في الصوت: "+e.error;
-        if(m){st.shown=true;alert(m)}
-      };
-      r.onend=()=>{
-        const ok=!!st.text;reset();
-        if(!ok&&!st.shown){alert("انتهى الاستماع دون نص.\nالميكروفون بدأ: "+(st.audio?"نعم":"لا")+"\nسمع صوتاً: "+(st.speech?"نعم":"لا")+"\nعدد النتائج: "+st.result+"\nالخطأ: "+(st.err||"لا يوجد")+"\nاللغة: "+voiceLang)}
-      };
-      try{r.start()}catch(e){alert("تعذّر البدء: "+e.message);reset()}
+      rec.start();
+      mic.classList.add("rec");mic.textContent="⏹";t.placeholder="🎙️ يسجّل… اضغط ⏹ عند الانتهاء";
+      timer=setTimeout(()=>{if(rec&&rec.state==="recording")rec.stop()},60000);
     };
   }
 
