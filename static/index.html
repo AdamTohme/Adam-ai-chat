@@ -182,21 +182,32 @@ function setup(view,opts){
     const showLang=()=>{lg.textContent=voiceLang==="ar-SA"?"ع":"EN"};showLang();
     form.insertBefore(lg,send);form.insertBefore(mic,send);
     lg.onclick=()=>{voiceLang=voiceLang==="ar-SA"?"en-US":"ar-SA";localStorage.setItem("vl",voiceLang);showLang()};
-    let rec=null,base="";
+    let rec=null;
     const reset=()=>{rec=null;mic.classList.remove("rec");mic.textContent="🎤";t.placeholder=ph};
-    mic.onclick=async()=>{
+    mic.onclick=()=>{
       if(rec){rec.stop();return}
-      try{
-        const s=await navigator.mediaDevices.getUserMedia({audio:true});
-        s.getTracks().forEach(x=>x.stop());
-      }catch(e){alert("لا يمكن الوصول للميكروفون ("+(e.name||e)+"). فعّل إذنه للموقع من أيقونة القفل بجانب الرابط.");return}
-      const r=new SR();rec=r;r.lang=voiceLang;r.interimResults=true;r.continuous=false;
-      base=t.value?t.value+" ":"";
-      r.onstart=()=>{mic.classList.add("rec");mic.textContent="⏹";t.placeholder="🎤 أسمعك… تكلّم الآن"};
-      r.onresult=e=>{let s="";for(let i=0;i<e.results.length;i++)s+=e.results[i][0].transcript;t.value=base+s};
-      r.onerror=e=>{let m=MIC_MSG[e.error];if(m===undefined)m="خطأ في الصوت: "+e.error;if(m)alert(m)};
-      r.onend=reset;
-      try{r.start()}catch(e){alert("تعذّر بدء التعرف على الصوت: "+e.message);reset()}
+      const r=new SR();rec=r;
+      const st={audio:0,speech:0,result:0,text:"",err:"",shown:false};
+      r.lang=voiceLang;r.interimResults=true;r.continuous=false;r.maxAlternatives=1;
+      const base=t.value?t.value+" ":"";
+      r.onstart=()=>{mic.classList.add("rec");mic.textContent="⏹";t.placeholder="🎤 جارٍ التشغيل…"};
+      r.onaudiostart=()=>{st.audio=1;t.placeholder="🎤 الميكروفون يعمل… تكلّم"};
+      r.onspeechstart=()=>{st.speech=1;t.placeholder="🔊 سمعت صوتك… جارٍ التعرف"};
+      r.onresult=e=>{
+        st.result++;let s="";
+        for(let i=0;i<e.results.length;i++)s+=e.results[i][0].transcript;
+        st.text=s;t.value=base+s;
+      };
+      r.onerror=e=>{
+        st.err=e.error;
+        let m=MIC_MSG[e.error];if(m===undefined)m="خطأ في الصوت: "+e.error;
+        if(m){st.shown=true;alert(m)}
+      };
+      r.onend=()=>{
+        const ok=!!st.text;reset();
+        if(!ok&&!st.shown){alert("انتهى الاستماع دون نص.\nالميكروفون بدأ: "+(st.audio?"نعم":"لا")+"\nسمع صوتاً: "+(st.speech?"نعم":"لا")+"\nعدد النتائج: "+st.result+"\nالخطأ: "+(st.err||"لا يوجد")+"\nاللغة: "+voiceLang)}
+      };
+      try{r.start()}catch(e){alert("تعذّر البدء: "+e.message);reset()}
     };
   }
 
