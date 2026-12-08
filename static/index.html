@@ -70,6 +70,16 @@ let password=localStorage.getItem("pw")||"";
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let voiceLang=localStorage.getItem("vl")||"ar-SA";
 
+const MIC_MSG={
+  "not-allowed":"الميكروفون غير مسموح. اضغط أيقونة القفل بجانب الرابط ثم الأذونات وفعّل الميكروفون.",
+  "service-not-allowed":"خدمة التعرف على الصوت غير متاحة على هذا الجهاز أو المتصفح. تأكد أن تطبيق Google وخدمات الكلام من Google مفعّلان.",
+  "no-speech":"لم أسمع صوتاً. اضغط الزر وتكلّم فوراً.",
+  "audio-capture":"لا يوجد ميكروفون متاح، أو تطبيق آخر يستخدمه.",
+  "network":"التعرف على الصوت يحتاج اتصالاً بالإنترنت.",
+  "language-not-supported":"هذه اللغة غير مدعومة على جهازك.",
+  "aborted":""
+};
+
 const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),ms))]);
 
 function getPosition(){
@@ -166,21 +176,27 @@ function setup(view,opts){
   let history=[],busy=false;
 
   if(SR){
+    const ph=t.placeholder;
     const mic=document.createElement("button");mic.type="button";mic.className="tool";mic.textContent="🎤";mic.setAttribute("aria-label","إملاء صوتي");
     const lg=document.createElement("button");lg.type="button";lg.className="tool";
     const showLang=()=>{lg.textContent=voiceLang==="ar-SA"?"ع":"EN"};showLang();
     form.insertBefore(lg,send);form.insertBefore(mic,send);
     lg.onclick=()=>{voiceLang=voiceLang==="ar-SA"?"en-US":"ar-SA";localStorage.setItem("vl",voiceLang);showLang()};
-    let rec=null;
-    mic.onclick=()=>{
+    let rec=null,base="";
+    const reset=()=>{rec=null;mic.classList.remove("rec");mic.textContent="🎤";t.placeholder=ph};
+    mic.onclick=async()=>{
       if(rec){rec.stop();return}
-      rec=new SR();rec.lang=voiceLang;rec.interimResults=true;rec.continuous=false;
-      const base=t.value?t.value+" ":"";
-      rec.onresult=e=>{let s="";for(let i=0;i<e.results.length;i++)s+=e.results[i][0].transcript;t.value=base+s};
-      rec.onerror=e=>{if(e.error==="not-allowed"||e.error==="service-not-allowed")alert("اسمح للمتصفح باستخدام الميكروفون.")};
-      rec.onend=()=>{rec=null;mic.classList.remove("rec");mic.textContent="🎤"};
-      mic.classList.add("rec");mic.textContent="⏹";
-      try{rec.start()}catch(_){rec=null;mic.classList.remove("rec");mic.textContent="🎤"}
+      try{
+        const s=await navigator.mediaDevices.getUserMedia({audio:true});
+        s.getTracks().forEach(x=>x.stop());
+      }catch(e){alert("لا يمكن الوصول للميكروفون ("+(e.name||e)+"). فعّل إذنه للموقع من أيقونة القفل بجانب الرابط.");return}
+      const r=new SR();rec=r;r.lang=voiceLang;r.interimResults=true;r.continuous=false;
+      base=t.value?t.value+" ":"";
+      r.onstart=()=>{mic.classList.add("rec");mic.textContent="⏹";t.placeholder="🎤 أسمعك… تكلّم الآن"};
+      r.onresult=e=>{let s="";for(let i=0;i<e.results.length;i++)s+=e.results[i][0].transcript;t.value=base+s};
+      r.onerror=e=>{let m=MIC_MSG[e.error];if(m===undefined)m="خطأ في الصوت: "+e.error;if(m)alert(m)};
+      r.onend=reset;
+      try{r.start()}catch(e){alert("تعذّر بدء التعرف على الصوت: "+e.message);reset()}
     };
   }
 
