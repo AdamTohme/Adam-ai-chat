@@ -106,33 +106,7 @@ def market():
     return jsonify(out)
 
 
-@app.post("/api/chat")
-def chat():
-    data = request.get_json(silent=True) or {}
-    if APP_PASSWORD and data.get("password") != APP_PASSWORD:
-        return jsonify(error="كلمة المرور غير صحيحة."), 401
-    msgs = [
-        {"role": m["role"], "content": str(m["content"])[:6000]}
-        for m in data.get("messages", [])
-        if m.get("role") in ("user", "assistant") and m.get("content")
-    ][-MAX_TURNS:]
-    if not msgs or msgs[-1]["role"] != "user":
-        return jsonify(error="رسالة غير صالحة."), 400
-    try:
-        r = client.chat.completions.create(
-            model=MODEL,
-            max_tokens=1000,
-            messages=[{"role": "system", "content": SYSTEM}] + msgs,
-        )
-        return jsonify(reply=r.choices[0].message.content)
-    except Exception as e:
-        app.logger.exception("LLM error")
-        return jsonify(error="خطأ: " + str(e)[:300]), 500
-
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
-    @app.post("/api/transcribe")
+@app.post("/api/transcribe")
 def transcribe():
     data = request.get_json(silent=True) or {}
     if APP_PASSWORD and data.get("password") != APP_PASSWORD:
@@ -163,3 +137,31 @@ def transcribe():
     except Exception as e:
         app.logger.exception("STT error")
         return jsonify(error="تعذّر تحويل الصوت: " + str(e)[:200]), 500
+
+
+@app.post("/api/chat")
+def chat():
+    data = request.get_json(silent=True) or {}
+    if APP_PASSWORD and data.get("password") != APP_PASSWORD:
+        return jsonify(error="كلمة المرور غير صحيحة."), 401
+    msgs = [
+        {"role": m["role"], "content": str(m["content"])[:6000]}
+        for m in data.get("messages", [])
+        if m.get("role") in ("user", "assistant") and m.get("content")
+    ][-MAX_TURNS:]
+    if not msgs or msgs[-1]["role"] != "user":
+        return jsonify(error="رسالة غير صالحة."), 400
+    try:
+        r = client.chat.completions.create(
+            model=MODEL,
+            max_tokens=1000,
+            messages=[{"role": "system", "content": SYSTEM}] + msgs,
+        )
+        return jsonify(reply=r.choices[0].message.content)
+    except Exception as e:
+        app.logger.exception("LLM error")
+        return jsonify(error="خطأ: " + str(e)[:300]), 500
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
