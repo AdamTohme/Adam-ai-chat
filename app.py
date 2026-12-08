@@ -41,8 +41,9 @@ def chat():
             messages=[{"role": "system", "content": SYSTEM}] + msgs,
         )
         return jsonify(reply=r.choices[0].message.content)
-    except Exception:
-        return jsonify(error="تعذّر الرد الآن. تحقق من المفتاح أو حد الاستخدام اليومي."), 500
+    except Exception as e:
+        app.logger.exception("LLM error")
+        return jsonify(error="خطأ: " + str(e)[:300]), 500
 
 
 if __name__ == "__main__":
