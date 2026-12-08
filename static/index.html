@@ -24,10 +24,12 @@ header button{background:none;border:1px solid var(--line);color:var(--muted);bo
 .en{direction:ltr;text-align:left}
 .hint{margin:auto;color:var(--muted);text-align:center}
 form{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
-textarea{flex:1;resize:none;max-height:140px;padding:12px;font:inherit;color:var(--ink);background:var(--bot);border:1px solid var(--line);border-radius:12px}
+textarea{flex:1;min-width:0;resize:none;max-height:140px;padding:12px;font:inherit;color:var(--ink);background:var(--bot);border:1px solid var(--line);border-radius:12px}
 textarea:focus,button:focus-visible{outline:3px solid var(--me);outline-offset:2px}
 .send{padding:0 18px;border:0;border-radius:12px;background:var(--me);color:var(--me-ink);font:inherit;font-weight:700;cursor:pointer}
 .send:disabled{opacity:.5}
+.tool{padding:0 12px;border:1px solid var(--line);background:var(--bot);color:var(--ink);border-radius:12px;font:inherit;cursor:pointer}
+.tool.rec{background:#dc2626;color:#fff;border-color:#dc2626}
 #chatView header{background:var(--me);color:var(--me-ink);border-bottom:0}
 #chatView header button{color:var(--me-ink);border-color:var(--me-ink)}
 #trView{--bg:#eef1fb;--me:#4338ca;--me-ink:#fff;--bot:#fff;--line:#cfd5ee;--ink:#1b1f3a;--muted:#5d6490}
@@ -48,7 +50,7 @@ textarea:focus,button:focus-visible{outline:3px solid var(--me);outline-offset:2
   </header>
   <div class="card"><div class="o">✦ ❁ ✦ ❁ ✦</div><p>اللهم صلِّ وسلِّم وبارك على سيدنا محمد ﷺ</p><div class="o">✦ ❁ ✦ ❁ ✦</div></div>
   <div class="log"></div>
-  <form><textarea rows="1" placeholder="اكتب رسالتك…"></textarea><button class="send">إرسال</button></form>
+  <form><textarea rows="1" placeholder="اكتب رسالتك أو اضغط 🎤…"></textarea><button class="send">إرسال</button></form>
 </div>
 
 <div class="view" id="trView">
@@ -65,11 +67,123 @@ textarea:focus,button:focus-visible{outline:3px solid var(--me);outline-offset:2
 
 <script>
 let password=localStorage.getItem("pw")||"";
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let voiceLang=localStorage.getItem("vl")||"ar-SA";
+
+const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),ms))]);
+
+function getPosition(){
+  return new Promise((res,rej)=>{
+    if(!navigator.geolocation)return rej(new Error("unsupported"));
+    navigator.geolocation.getCurrentPosition(res,rej,{enableHighAccuracy:true,timeout:12000,maximumAge:60000});
+  });
+}
+
+async function placeInfo(lat,lon){
+  try{
+    const r=await withTimeout(fetch("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude="+lat+"&longitude="+lon+"&localityLanguage=ar"),6000);
+    const d=await r.json();
+    return {name:[d.locality||d.city,d.principalSubdivision,d.countryName].filter(Boolean).join("، "),cc:d.countryCode||""};
+  }catch(_){return {name:"",cc:""}}
+}
+
+function formatMarket(m){
+  const lines=[];
+  if(m.currency)lines.push("عملة بلد المستخدم المحلية: "+m.currency);
+  if(m.rates){
+    lines.push("أسعار الصرف المرجعية (كم "+m.currency+" مقابل وحدة واحدة): "+Object.entries(m.rates).map(([k,v])=>k+"="+v).join("، ")+". هذه أسعار مرجعية عالمية قد تختلف عن سعر الصرف الرسمي للبنك المركزي وعن السوق الموازية وأسعار الصرافة.");
+  }
+  if(m.gold){
+    lines.push("الذهب: الأونصة "+m.gold.usd_per_ounce+" دولار. سعر الغرام بـ"+m.currency+": عيار 24 = "+m.gold.g24+"، عيار 21 = "+m.gold.g21+"، عيار 18 = "+m.gold.g18+". هذا سعر الذهب الخام المرجعي ولا يشمل المصنعية ولا هامش الصائغ.");
+  }
+  if(m.news&&m.news.length){
+    lines.push("أبرز عناوين الأخبار في بلد المستخدم (Google News):\n"+m.news.map((n,i)=>(i+1)+") "+n).join("\n"));
+  }
+  return lines.length>1?lines.join("\n"):"تعذّر جلب الأسعار أو الأخبار الآن.";
+}
+
+async function buildContext(text){
+  const wantW=/طقس|الجو|حرار|درجة|مطر|رياح|رطوبة|weather|temperature|forecast|rain|humid|wind/i.test(text);
+  const wantT=/الساعة|الوقت|التاريخ|اليوم|الان|الآن|time|date|today|clock/i.test(text);
+  const wantR=/صلاة|صلوات|مواقيت|أذان|الأذان|اذان|الاذان|القبلة|prayer|salah|adhan|azan|qibla|fajr|dhuhr|isha/i.test(text);
+  const wantP=/موقعي|أين أنا|وين أنا|قريب مني|بالقرب مني|حولي|أقرب|اقرب|near me|nearby|nearest|where am i|my location/i.test(text);
+  const wantC=/عملة|عملات|دولار|يورو|سعر الصرف|الصرف|صرف|دينار|ريال|جنيه|درهم|ليرة|exchange rate|currency|dollar|euro|usd|eur/i.test(text);
+  const wantG=/ذهب|عيار|غرام|جرام|gold|karat/i.test(text);
+  const wantN=/خبر|أخبار|اخبار|عاجل|news|headline/i.test(text);
+  if(!(wantW||wantT||wantR||wantP||wantC||wantG||wantN))return "";
+  const parts=[];
+  const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  parts.push("الوقت الحالي على جهاز المستخدم: "+new Date().toLocaleString("ar",{dateStyle:"full",timeStyle:"medium",timeZone:tz})+" (المنطقة الزمنية: "+tz+")");
+  if(wantW||wantR||wantP||wantC||wantG||wantN){
+    let pos=null;
+    try{pos=await getPosition()}catch(_){
+      parts.push("تعذّر تحديد موقع المستخدم (لم يسمح للمتصفح بالوصول للموقع أو لم يتوفر). اطلب منه السماح بالموقع ثم إعادة السؤال.");
+    }
+    if(pos){
+      const lat=pos.coords.latitude,lon=pos.coords.longitude;
+      const info=await placeInfo(lat,lon);
+      if(info.name)parts.push("موقع المستخدم الحالي: "+info.name);
+      if(wantW){
+        try{
+          const r=await withTimeout(fetch("https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon+"&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&timezone=auto"),8000);
+          const c=(await r.json()).current;
+          parts.push("الطقس الحالي (Open-Meteo): الحرارة "+c.temperature_2m+"°م، الإحساس "+c.apparent_temperature+"°م، الرطوبة "+c.relative_humidity_2m+"%، الرياح "+c.wind_speed_10m+" كم/س، رمز حالة الطقس WMO="+c.weather_code);
+        }catch(_){parts.push("تعذّر جلب بيانات الطقس الآن.")}
+      }
+      if(wantR){
+        try{
+          const r=await withTimeout(fetch("https://api.aladhan.com/v1/timings?latitude="+lat+"&longitude="+lon),8000);
+          const d=(await r.json()).data,tm=d.timings;
+          const mn=d.meta&&d.meta.method?d.meta.method.name:"افتراضية";
+          parts.push("مواقيت الصلاة اليوم لموقع المستخدم (Aladhan، طريقة الحساب: "+mn+"): الفجر "+tm.Fajr+"، الشروق "+tm.Sunrise+"، الظهر "+tm.Dhuhr+"، العصر "+tm.Asr+"، المغرب "+tm.Maghrib+"، العشاء "+tm.Isha+". هذه أوقات محسوبة بتوقيت منطقته وقد تختلف دقائق عن مسجد منطقته.");
+        }catch(_){parts.push("تعذّر جلب مواقيت الصلاة الآن.")}
+        if(/القبلة|qibla/i.test(text)){
+          try{
+            const r=await withTimeout(fetch("https://api.aladhan.com/v1/qibla/"+lat+"/"+lon),6000);
+            const q=(await r.json()).data;
+            parts.push("اتجاه القبلة من موقع المستخدم: "+Math.round(q.direction)+" درجة من الشمال الحقيقي باتجاه عقارب الساعة.");
+          }catch(_){parts.push("تعذّر حساب اتجاه القبلة الآن.")}
+        }
+      }
+      const mk=(wantC?"c":"")+(wantG?"g":"")+(wantN?"n":"");
+      if(mk){
+        if(!info.cc){parts.push("تعذّر معرفة دولة المستخدم لجلب الأسعار والأخبار.")}
+        else{
+          try{
+            const r=await withTimeout(fetch("/api/market?cc="+encodeURIComponent(info.cc)+"&want="+mk),25000);
+            parts.push(formatMarket(await r.json()));
+          }catch(_){parts.push("تعذّر جلب الأسعار أو الأخبار الآن.")}
+        }
+      }
+    }
+  }
+  return "\n\n[معلومات حقيقية من جهاز المستخدم، استخدمها للإجابة ولا تعرضها كما هي ولا تختلق غيرها]\n"+parts.join("\n");
+}
 
 function setup(view,opts){
   const log=view.querySelector(".log"),t=view.querySelector("textarea"),
         send=view.querySelector(".send"),form=view.querySelector("form");
   let history=[],busy=false;
+
+  if(SR){
+    const mic=document.createElement("button");mic.type="button";mic.className="tool";mic.textContent="🎤";mic.setAttribute("aria-label","إملاء صوتي");
+    const lg=document.createElement("button");lg.type="button";lg.className="tool";
+    const showLang=()=>{lg.textContent=voiceLang==="ar-SA"?"ع":"EN"};showLang();
+    form.insertBefore(lg,send);form.insertBefore(mic,send);
+    lg.onclick=()=>{voiceLang=voiceLang==="ar-SA"?"en-US":"ar-SA";localStorage.setItem("vl",voiceLang);showLang()};
+    let rec=null;
+    mic.onclick=()=>{
+      if(rec){rec.stop();return}
+      rec=new SR();rec.lang=voiceLang;rec.interimResults=true;rec.continuous=false;
+      const base=t.value?t.value+" ":"";
+      rec.onresult=e=>{let s="";for(let i=0;i<e.results.length;i++)s+=e.results[i][0].transcript;t.value=base+s};
+      rec.onerror=e=>{if(e.error==="not-allowed"||e.error==="service-not-allowed")alert("اسمح للمتصفح باستخدام الميكروفون.")};
+      rec.onend=()=>{rec=null;mic.classList.remove("rec");mic.textContent="🎤"};
+      mic.classList.add("rec");mic.textContent="⏹";
+      try{rec.start()}catch(_){rec=null;mic.classList.remove("rec");mic.textContent="🎤"}
+    };
+  }
+
   function hint(){
     log.innerHTML="";history=[];
     const h=document.createElement("div");h.className="hint";h.textContent=opts.hint;log.appendChild(h);
@@ -85,9 +199,11 @@ function setup(view,opts){
     add("u",text);
     const out=add("b"+(opts.en?" en":""),"…");
     try{
-      const msgs=opts.build(history,text);
+      const extra=opts.context?await opts.context(text):"";
+      const msgs=opts.build(history,text+extra);
       const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:msgs,password})});
-      const d=await r.json();
+      const raw=await r.text();let d;
+      try{d=JSON.parse(raw)}catch(_){throw new Error("الخادم لم يرد بشكل صحيح (رمز "+r.status+"). انتظر قليلاً وأعد المحاولة.")}
       if(r.status===401){
         password=prompt("أدخل كلمة المرور:")||"";localStorage.setItem("pw",password);
         throw new Error(password?"أعد إرسال الرسالة.":d.error);
@@ -106,8 +222,9 @@ function setup(view,opts){
 const chatView=document.getElementById("chatView"),trView=document.getElementById("trView");
 
 setup(chatView,{
-  hint:"اكتب أي سؤال وسأجيبك.",
+  hint:"اكتب أي سؤال. جرّب: كم الساعة؟ الطقس؟ مواقيت الصلاة؟ سعر الدولار؟ سعر الذهب؟ آخر الأخبار؟",
   keep:true,
+  context:buildContext,
   build:(h,text)=>[...h,{role:"user",content:text}]
 });
 
