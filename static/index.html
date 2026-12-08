@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مساعدي الذكي</title>
+<style>
+:root{--bg:#f4f1ec;--ink:#1d2321;--muted:#6b7672;--me:#0f766e;--me-ink:#fff;--bot:#fff;--line:#ddd8cf}
+@media (prefers-color-scheme:dark){:root{--bg:#121816;--ink:#e8efec;--muted:#90a39d;--me:#2dd4bf;--me-ink:#06201c;--bot:#1b2623;--line:#2b3b36}}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,Tahoma,sans-serif;display:flex;flex-direction:column;max-width:720px;margin:0 auto}
+header{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;font-weight:700}
+header button{background:none;border:1px solid var(--line);color:var(--muted);border-radius:8px;padding:6px 10px;font:inherit;font-size:.85rem;cursor:pointer}
+#log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+.m{max-width:85%;padding:10px 14px;border-radius:16px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
+.u{align-self:flex-start;background:var(--me);color:var(--me-ink);border-bottom-right-radius:4px}
+.b{align-self:flex-end;background:var(--bot);border:1px solid var(--line);border-bottom-left-radius:4px}
+.hint{margin:auto;color:var(--muted);text-align:center}
+form{display:flex;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
+textarea{flex:1;resize:none;max-height:140px;padding:12px;font:inherit;color:var(--ink);background:var(--bot);border:1px solid var(--line);border-radius:12px}
+textarea:focus,button:focus-visible{outline:3px solid var(--me);outline-offset:2px}
+#send{padding:0 18px;border:0;border-radius:12px;background:var(--me);color:var(--me-ink);font:inherit;font-weight:700;cursor:pointer}
+#send:disabled{opacity:.5}
+</style>
+</head>
+<body>
+<header><span>مساعدي الذكي</span><button id="clear" type="button">محادثة جديدة</button></header>
+<div id="log"><div class="hint" id="hint">اكتب أي سؤال وسأجيبك.</div></div>
+<form id="f"><textarea id="t" rows="1" placeholder="اكتب رسالتك…"></textarea><button id="send">إرسال</button></form>
+<script>
+const log=document.getElementById("log"),t=document.getElementById("t"),send=document.getElementById("send");
+let history=[],busy=false,password=sessionStorage.getItem("pw")||"";
+function add(cls,text){
+  const h=document.getElementById("hint");if(h)h.remove();
+  const d=document.createElement("div");d.className="m "+cls;d.textContent=text;
+  log.appendChild(d);log.scrollTop=log.scrollHeight;return d;
+}
+async function submit(){
+  const text=t.value.trim();if(!text||busy)return;
+  t.value="";busy=true;send.disabled=true;
+  add("u",text);history.push({role:"user",content:text});
+  const out=add("b","…");
+  try{
+    const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:history,password})});
+    const d=await r.json();
+    if(r.status===401){
+      password=prompt("أدخل كلمة المرور:")||"";sessionStorage.setItem("pw",password);
+      throw new Error(password?"أعد إرسال الرسالة.":d.error);
+    }
+    if(!r.ok)throw new Error(d.error);
+    out.textContent=d.reply;history.push({role:"assistant",content:d.reply});
+  }catch(e){history.pop();out.textContent=e.message||"حدث خطأ."}
+  busy=false;send.disabled=false;t.focus();
+}
+document.getElementById("f").addEventListener("submit",e=>{e.preventDefault();submit()});
+document.getElementById("clear").onclick=()=>{history=[];log.innerHTML='<div class="hint" id="hint">اكتب أي سؤال وسأجيبك.</div>'};
+</script>
+</body>
+</html>
