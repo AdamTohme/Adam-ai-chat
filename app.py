@@ -132,3 +132,34 @@ def chat():
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
+    @app.post("/api/transcribe")
+def transcribe():
+    data = request.get_json(silent=True) or {}
+    if APP_PASSWORD and data.get("password") != APP_PASSWORD:
+        return jsonify(error="كلمة المرور غير صحيحة."), 401
+    audio = data.get("audio", "")
+    if not audio or len(audio) > 4000000:
+        return jsonify(error="التسجيل فارغ أو طويل جداً."), 400
+    lang = "Arabic" if data.get("lang") == "ar" else "English"
+    prompt = (
+        "Transcribe the speech in this audio exactly as spoken. The speaker most likely uses "
+        + lang
+        + " but may mix languages. Reply with the transcript text only, with no quotes, notes or translation. "
+        "If there is no intelligible speech, reply with an empty string."
+    )
+    try:
+        r = client.chat.completions.create(
+            model=os.environ.get("STT_MODEL", MODEL),
+            max_tokens=500,
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "input_audio", "input_audio": {"data": audio, "format": "wav"}},
+                ],
+            }],
+        )
+        return jsonify(text=(r.choices[0].message.content or "").strip())
+    except Exception as e:
+        app.logger.exception("STT error")
+        return jsonify(error="تعذّر تحويل الصوت: " + str(e)[:200]), 500
